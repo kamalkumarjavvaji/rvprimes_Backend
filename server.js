@@ -11,8 +11,14 @@ const app = express();
 
 const PORT = Number(process.env.PORT) || 5000;
 const MONGODB_URI = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/rvprimes";
+const allowedOrigins = String(process.env.CORS_ORIGINS || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 
-app.use(cors());
+app.use(cors({
+  origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin.replace(/\/+$/, "")))
+}));
 app.use(express.json());
 
 const dashboardFile = process.env.DASHBOARD_FILE || path.join(
@@ -371,10 +377,11 @@ const initializeDatabase = async () => {
   await Dashboard.create({ ...initialData, _id: "primary" });
   console.log(`Seeded MongoDB database "${mongoose.connection.name}" from backend/data/dashboard.json`);
 };
-const uploadDirectory = path.join(__dirname, "uploads");
-const resumeUploadDirectory = path.join(__dirname, "private_uploads", "resumes");
-const employeeDocumentUploadDirectory = path.join(__dirname, "private_uploads", "employee-documents");
-const kycFacePhotoDirectory = path.join(__dirname, "private_uploads", "kyc-face-photos");
+const uploadsRoot = path.resolve(process.env.UPLOADS_ROOT || __dirname);
+const uploadDirectory = path.join(uploadsRoot, "uploads");
+const resumeUploadDirectory = path.join(uploadsRoot, "private_uploads", "resumes");
+const employeeDocumentUploadDirectory = path.join(uploadsRoot, "private_uploads", "employee-documents");
+const kycFacePhotoDirectory = path.join(uploadsRoot, "private_uploads", "kyc-face-photos");
 const maxImageSize = 5 * 1024 * 1024;
 const maxVideoSize = 50 * 1024 * 1024;
 const maxResumeSize = 5 * 1024 * 1024;
@@ -2049,8 +2056,8 @@ app.post("/api/projects", requireStaff("admin", "manager"), parseProjectUpload, 
       street: street.trim(),
       city: city.trim(),
       pincode,
-      photos: uploadedPhotos.map((file) => `http://localhost:${PORT}/uploads/${file.filename}`),
-      videos: uploadedVideos.map((file) => `http://localhost:${PORT}/uploads/${file.filename}`)
+      photos: uploadedPhotos.map((file) => `/uploads/${file.filename}`),
+      videos: uploadedVideos.map((file) => `/uploads/${file.filename}`)
     };
 
     data.projects.push(project);
