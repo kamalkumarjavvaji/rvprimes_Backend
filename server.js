@@ -364,16 +364,29 @@ const ensureInvestorCollections = async () => {
 const initializeDatabase = async () => {
   await mongoose.connect(MONGODB_URI);
   await ensureInvestorCollections();
-  const initialData = JSON.parse(fs.readFileSync(dashboardFile, "utf-8"));
   const existingData = await readDashboard();
   if (existingData) {
-    const completedData = { ...initialData, ...existingData };
-    const missingFields = ["stats", "projects", "salesOverview", "kycApprovals", "transactions", "revenueOverview", "careerPosts", "careerApplications", "employees", "users"]
+    const defaultData = {
+      stats: {},
+      projects: [],
+      salesOverview: [],
+      kycApprovals: {},
+      transactions: [],
+      revenueOverview: {},
+      careerPosts: [],
+      careerApplications: [],
+      employees: [],
+      users: []
+    };
+    const missingFields = Object.keys(defaultData)
       .filter((field) => existingData[field] === undefined);
-    if (missingFields.length > 0) await saveDashboard(completedData);
+    if (missingFields.length > 0) {
+      await saveDashboard({ ...defaultData, ...existingData });
+    }
     return;
   }
 
+  const initialData = JSON.parse(fs.readFileSync(dashboardFile, "utf-8"));
   await Dashboard.create({ ...initialData, _id: "primary" });
   console.log(`Seeded MongoDB database "${mongoose.connection.name}" from backend/data/dashboard.json`);
 };
