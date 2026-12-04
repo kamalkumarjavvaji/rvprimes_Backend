@@ -142,6 +142,14 @@ const staffNotificationSchema = new mongoose.Schema({
 }, { collection: "staffnotifications", timestamps: true, versionKey: false });
 staffNotificationSchema.index({ recipientRole: 1, recipientId: 1, createdAt: -1 });
 const StaffNotification = mongoose.model("StaffNotification", staffNotificationSchema);
+const whatsappConfigurationSchema = new mongoose.Schema({
+  name: { type: String, required: true, trim: true, maxlength: 100 },
+  apiVersion: { type: String, required: true, match: /^v\d+\.\d+$/ },
+  businessAccountId: { type: String, default: "", trim: true, match: /^\d*$/ },
+  phoneNumberId: { type: String, required: true, trim: true, match: /^\d+$/ },
+  encryptedAccessToken: { type: String, required: true, select: false }
+}, { collection: "whatsappconfigurations", timestamps: true, versionKey: false });
+const WhatsAppConfiguration = mongoose.model("WhatsAppConfiguration", whatsappConfigurationSchema);
 
 const notifyStaffNewInvestorBasicDetails = async () => {
   const activeEmployees = await Employee.find({ status: "Active" }).select("id userRole").lean();
@@ -306,6 +314,25 @@ const safeEqualStrings = (first, second) => {
   const firstHash = crypto.createHash("sha256").update(first).digest();
   const secondHash = crypto.createHash("sha256").update(second).digest();
   return first.length === second.length && crypto.timingSafeEqual(firstHash, secondHash);
+};
+const encryptWhatsAppAccessToken = (accessToken) => {
+  const configuredKey = process.env.WHATSAPP_CONFIG_ENCRYPTION_KEY;
+  if (!configuredKey) {
+    const error = new Error("Set WHATSAPP_CONFIG_ENCRYPTION_KEY in the backend environment before saving WhatsApp configurations.");
+    error.code = "WHATSAPP_CONFIG_ENCRYPTION_KEY_MISSING";
+    throw error;
+  }
+  const key = Buffer.from(configuredKey, "base64");
+  if (key.length !== 32 || key.toString("base64") !== configuredKey) {
+    const error = new Error("WHATSAPP_CONFIG_ENCRYPTION_KEY must be a base64-encoded 32-byte key.");
+    error.code = "WHATSAPP_CONFIG_ENCRYPTION_KEY_INVALID";
+    throw error;
+  }
+
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(accessToken, "utf8"), cipher.final()]);
+  return `v1:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${encrypted.toString("base64")}`;
 };
 
 const ensureInvestorCollections = async () => {
@@ -1070,6 +1097,69 @@ app.delete("/api/staff/session", requireStaff("admin", "manager", "employee"), a
 
 app.get("/api/staff/session", requireStaff("admin", "manager", "employee"), (req, res) => {
   return res.json({ userRole: req.staff.userRole });
+});
+
+app.get("/api/admin/whatsapp-configurations", requireStaff("admin"), async (req, res) => {
+  try {
+    const configurations = await WhatsAppConfiguration.find()
+      .sort({ createdAt: -1, _id: -1 })
+      .lean();
+    return res.json(configurations.map((configuration) => ({
+      id: String(configuration._id),
+      name: configuration.name,
+      apiVersion: configuration.apiVersion,
+      businessAccountId: configuration.businessAccountId,
+      phoneNumberId: configuration.phoneNumberId,
+      accessTokenConfigured: true,
+      createdAt: configuration.createdAt
+    })));
+  } catch (error) {
+    console.error("Unable to load WhatsApp configurations:", error);
+    return res.status(500).json({ message: "Unable to load WhatsApp configurations." });
+  }
+});
+
+app.post("/api/admin/whatsapp-configurations", requireStaff("admin"), async (req, res) => {
+  const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+  const apiVersion = typeof req.body?.apiVersion === "string" ? req.body.apiVersion.trim() : "";
+  const businessAccountId = typeof req.body?.businessAccountId === "string"
+    ? req.body.businessAccountId.trim()
+    : "";
+  const phoneNumberId = typeof req.body?.phoneNumberId === "string" ? req.body.phoneNumberId.trim() : "";
+  const accessToken = typeof req.body?.accessToken === "string" ? req.body.accessToken.trim() : "";
+
+  if (!name || name.length > 100 ||
+    !/^v\d+\.\d+$/.test(apiVersion) ||
+    (businessAccountId && !/^\d+$/.test(businessAccountId)) ||
+    !/^\d+$/.test(phoneNumberId) ||
+    !accessToken) {
+    return res.status(400).json({ message: "Enter a name, valid API version, phone number ID, and access token. Business Account ID must contain only digits." });
+  }
+
+  try {
+    const configuration = await WhatsAppConfiguration.create({
+      name,
+      apiVersion,
+      businessAccountId,
+      phoneNumberId,
+      encryptedAccessToken: encryptWhatsAppAccessToken(accessToken)
+    });
+    return res.status(201).json({
+      id: String(configuration._id),
+      name: configuration.name,
+      apiVersion: configuration.apiVersion,
+      businessAccountId: configuration.businessAccountId,
+      phoneNumberId: configuration.phoneNumberId,
+      accessTokenConfigured: true,
+      createdAt: configuration.createdAt
+    });
+  } catch (error) {
+    if (["WHATSAPP_CONFIG_ENCRYPTION_KEY_MISSING", "WHATSAPP_CONFIG_ENCRYPTION_KEY_INVALID"].includes(error.code)) {
+      return res.status(503).json({ message: error.message });
+    }
+    console.error("Unable to save WhatsApp configuration:", error);
+    return res.status(500).json({ message: "Unable to save WhatsApp configuration." });
+  }
 });
 
 app.get("/api/staff/notifications", requireStaff("admin", "manager", "employee"), async (req, res) => {
