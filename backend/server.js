@@ -67,6 +67,7 @@ const employeeSchema = new mongoose.Schema({
   accountNumber: { type: String, required: true, trim: true },
   ifscCode: { type: String, required: true, trim: true, uppercase: true },
   bankBranch: { type: String, required: true, trim: true },
+  employeeImage: { type: String, default: "" },
   profilePicture: { type: String, default: "" },
   status: { type: String, default: "Active" }
 }, { collection: "employees", timestamps: true, versionKey: false });
@@ -527,7 +528,13 @@ const homeMediaSlotTypes = {
   ecosystemFarmland: "image",
   ecosystemCommercial: "image",
   ecosystemFutureVentures: "image",
-  ecosystemPreviewVideo: "video",
+  ecosystemRealEstateVideo: "video",
+  ecosystemFuelEnergyVideo: "video",
+  ecosystemFarmlandVideo: "video",
+  ecosystemCommercialVideo: "video",
+  ecosystemTechnologyVideo: "video",
+  ecosystemEducationVideo: "video",
+  ecosystemFutureVenturesVideo: "video",
   storyVideo: "video",
   pressEconomicTimes: "image",
   pressMoneycontrol: "image",
@@ -610,7 +617,7 @@ const facePhotoUpload = multer({
 
 const employeeCreateUpload = multer({
   storage: multer.diskStorage({
-    destination: (req, file, callback) => callback(null, file.fieldname === "profilePicture" ? uploadDirectory : employeeDocumentUploadDirectory),
+    destination: (req, file, callback) => callback(null, ["employeeImage", "profilePicture"].includes(file.fieldname) ? uploadDirectory : employeeDocumentUploadDirectory),
     filename: (req, file, callback) => {
       callback(null, `${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
     }
@@ -618,7 +625,7 @@ const employeeCreateUpload = multer({
   limits: { fileSize: maxImageSize },
   fileFilter: (req, file, callback) => {
     const extension = path.extname(file.originalname).toLowerCase();
-    const allowedFields = new Set(["profilePicture", "aadhaarFrontImage", "aadhaarBackImage", "panImage", "blankChequeImage"]);
+    const allowedFields = new Set(["employeeImage", "profilePicture", "aadhaarFrontImage", "aadhaarBackImage", "panImage", "blankChequeImage"]);
     if (!allowedFields.has(file.fieldname) || !allowedMediaExtensions.photos.has(extension) || !file.mimetype.startsWith("image/")) {
       return callback(new Error("Upload employee documents as JPG, PNG, or WEBP images."));
     }
@@ -1418,6 +1425,7 @@ const createEmployeeRecord = async (req, res) => {
     aadhaarNumber, panNumber
   } = req.body || {};
   const getDocument = (field) => req.files?.[field]?.[0];
+  const employeeImageFile = getDocument("employeeImage");
   const profilePictureFile = getDocument("profilePicture");
   const aadhaarFrontDocument = getDocument("aadhaarFrontImage");
   const aadhaarBackDocument = getDocument("aadhaarBackImage");
@@ -1468,6 +1476,7 @@ const createEmployeeRecord = async (req, res) => {
       accountNumber: accountNumber.trim(),
       ifscCode: ifscCode.trim().toUpperCase(),
       bankBranch: bankBranch.trim(),
+      employeeImage: employeeImageFile ? `/uploads/${employeeImageFile.filename}` : "",
       profilePicture: profilePictureFile ? `/uploads/${profilePictureFile.filename}` : "",
       status: "Active"
     };
@@ -1483,6 +1492,7 @@ const createEmployeeRecord = async (req, res) => {
 
 app.post("/api/employees", (req, res) => {
   employeeCreateUpload.fields([
+      { name: "employeeImage", maxCount: 1 },
       { name: "profilePicture", maxCount: 1 },
       { name: "aadhaarFrontImage", maxCount: 1 },
       { name: "aadhaarBackImage", maxCount: 1 },
@@ -2613,6 +2623,97 @@ app.post("/api/users", async (req, res) => {
   }
 });
 
+app.patch("/api/admin/users/:id", requireStaff("admin"), async (req, res) => {
+  const userId = Number(req.params.id);
+  const draft = req.body || {};
+  const firstName = typeof draft.firstName === "string" ? draft.firstName.trim() : "";
+  const lastName = typeof draft.lastName === "string" ? draft.lastName.trim() : "";
+  const email = typeof draft.email === "string" ? draft.email.trim().toLowerCase() : "";
+  const mobileNumber = typeof draft.mobileNumber === "string" ? draft.mobileNumber.trim() : "";
+  if (!Number.isInteger(userId) || userId < 1) return res.status(400).json({ message: "Invalid user ID" });
+  if (!firstName || !lastName || !mobileNumber || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ message: "Enter a valid name, email, and mobile number" });
+  }
+  if (firstName.length > 100 || lastName.length > 100 || email.length > 254 || mobileNumber.length > 24) {
+    return res.status(400).json({ message: "One or more user details exceed the allowed length" });
+  }
+
+  const textFields = ["relativeRelation", "relativeName", "dateOfBirth", "gender", "address", "address1", "city", "state", "country", "pincode"];
+  const nestedFields = {
+    kycDetails: ["pancardnumber", "aadhaarnumber"],
+    nomineeDetails: ["UserName", "UserNumber", "Relationship"],
+    bankDetails: ["accountholdername", "bankname", "accountnumber", "ifsccode", "upiid"]
+  };
+  for (const field of textFields) {
+    if (draft[field] !== undefined && typeof draft[field] !== "string") {
+      return res.status(400).json({ message: `Invalid ${field}` });
+    }
+  }
+  for (const [section, fields] of Object.entries(nestedFields)) {
+    if (draft[section] !== undefined && (!draft[section] || typeof draft[section] !== "object" || Array.isArray(draft[section]))) {
+      return res.status(400).json({ message: `Invalid ${section}` });
+    }
+    for (const field of fields) {
+      if (draft[section]?.[field] !== undefined && typeof draft[section][field] !== "string") {
+        return res.status(400).json({ message: `Invalid ${field}` });
+      }
+    }
+  }
+
+  try {
+    const data = await readDashboard();
+    const user = (data.users || []).find((item) => Number(item.id) === userId);
+    if (!user) return res.status(404).json({ message: "User not found" });
+    if ((data.users || []).some((item) => Number(item.id) !== userId && String(item.email || "").toLowerCase() === email)) {
+      return res.status(409).json({ message: "This email is already registered to another user" });
+    }
+
+    const credential = await UserCredential.findOne({ userId }).exec();
+    const conflictingCredential = await UserCredential.findOne({ email, userId: { $ne: userId } }).lean();
+    if (conflictingCredential) return res.status(409).json({ message: "This email is already registered to another user" });
+
+    const previousEmail = String(user.email || "").toLowerCase();
+    user.firstName = firstName;
+    user.lastName = lastName;
+    user.fullName = `${firstName} ${lastName}`;
+    user.email = email;
+    user.mobileNumber = mobileNumber;
+    for (const field of textFields) {
+      if (draft[field] !== undefined) user[field] = draft[field].trim();
+    }
+    for (const [section, fields] of Object.entries(nestedFields)) {
+      if (draft[section] !== undefined) {
+        user[section] = { ...(user[section] || {}) };
+        for (const field of fields) {
+          if (draft[section][field] !== undefined) user[section][field] = draft[section][field].trim();
+        }
+      }
+    }
+
+    try {
+      if (credential && credential.email !== email) {
+        credential.email = email;
+        await credential.save();
+      }
+      if (previousEmail !== email) await KycApproval.updateOne({ userId }, { $set: { email } });
+      await saveDashboard(data);
+    } catch (saveError) {
+      if (credential && credential.email !== previousEmail) {
+        credential.email = previousEmail;
+        await credential.save().catch(() => {});
+      }
+      if (previousEmail !== email) await KycApproval.updateOne({ userId }, { $set: { email: previousEmail } }).catch(() => {});
+      throw saveError;
+    }
+
+    return res.json({ user });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "This email is already registered to another user" });
+    console.error("Unable to update investor details:", error);
+    return res.status(500).json({ message: "Unable to update user details" });
+  }
+});
+
 app.patch("/api/users/:id/basic-details-viewed", requireStaff("admin"), async (req, res) => {
   try {
     const data = await readDashboard();
@@ -2639,6 +2740,12 @@ app.patch("/api/users/:id/status", requireStaff("admin", "manager"), async (req,
     const data = await readDashboard();
     const user = (data.users || []).find((item) => Number(item.id) === Number(req.params.id));
     if (!user) return res.status(404).json({ message: "User not found" });
+
+    const currentStatus = String(user.approvalStatus || "Pending for Approval").toLowerCase();
+    if (["approved", "accept", "rejected", "reject"].includes(currentStatus)) {
+      const statusLabel = ["approved", "accept"].includes(currentStatus) ? "approved" : "rejected";
+      return res.status(409).json({ message: `User has already been ${statusLabel}` });
+    }
 
     user.approvalStatus = req.body.approvalStatus;
     if (req.body.approvalStatus === "Approved") {
